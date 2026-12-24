@@ -17,11 +17,18 @@ You open a link, see one question, tap once and talk. No app, no sign-up, no ema
 | `/` | One question and a record button. This is the link to share. |
 | `/ask.html` | Pick a question, add your name, then text the link or print a sign with a QR code. |
 | `/museum.html` | The shelf. Pick up a piece and listen. |
-| `/desk.html` | Where you review new pieces. Needs your curator key. |
+| `/desk.html` | Where doubtful pieces wait for you. Needs your curator key. |
 
 Links can carry a question and a name: `/#ready/Maya` opens with "Maya wants to know: How do you know when it's ready?"
 
-**Reviewing.** Nothing is public until you put it on the shelf. Open `/desk.html`, enter your key, listen, give the piece a title, tidy the words, and choose **Put it on the shelf** or **Delete for good**. There are no alerts, so check the desk now and then.
+**Publishing.** Pieces publish themselves. A computer writes out the words, gives the piece a title in the speaker's language, checks it, and puts it on the shelf, usually within a minute. It holds a piece back if it seems to contain threats, hate, sexual content, private details, adverts or nothing at all.
+
+The check is good but not perfect: it reads words, not sounds, and its titles are guesses. So there are two backstops:
+
+- **Anyone can report a piece.** After several reports it comes down until you've looked at it.
+- **The desk.** Open `/desk.html` with your key to see what was held and why, fix a title, or take anything down. Once you put a piece up yourself, reports no longer hide it.
+
+If you'd rather approve everything yourself, set `AUTO_PUBLISH` to `"no"` in `wrangler.jsonc` and run `npx wrangler deploy`. Then change the sentence beginning "Anyone will be able to" in `docs/js/answer.js`, so people are told the truth about what happens next.
 
 **Removing.** Everyone who adds a piece gets a private link that erases it. If someone loses theirs, find the piece on the desk and delete it for them.
 
@@ -29,7 +36,7 @@ Links can carry a question and a name: `/#ready/Maya` opens with "Maya wants to 
 
 - The recording or written answer, its shape, the question, and a first name, trade and place if they were given.
 - No accounts, cookies, analytics or visitor tracking. The sender's internet address is used for a moment to slow down floods and isn't stored with the piece.
-- Audio goes to Cloudflare, which stores it and writes out the words. The site's host (GitHub Pages) and Cloudflare keep their own standard server logs.
+- Audio goes to Cloudflare, which stores it. Its AI models write out the words, suggest the title and check the piece. The site's host (GitHub Pages) and Cloudflare keep their own standard server logs.
 
 ## Set up your own
 
@@ -72,6 +79,7 @@ Until step 5 is done, the site says "Opening soon" and doesn't record anyone.
 
 - **Questions:** `docs/js/questions.js`. Reword freely, but keep an `id` once its link has been shared.
 - **Colours and type:** the top of `docs/style.css`.
+- **What gets held back, and how titles are written:** `worker/check.mjs`. After a change, `npm run try-check` tries it on sample answers with the real AI and publishes nothing. Then run `npx wrangler deploy`.
 - **Longest recording:** `MAX_SECONDS` in `docs/js/config.js`.
 
 Run the whole museum on your own computer, with a stand-in for transcription:

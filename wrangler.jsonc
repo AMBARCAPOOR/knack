@@ -7,12 +7,15 @@
   "workers_dev": true,
   "observability": { "enabled": true },
   // The web addresses allowed to add recordings. No trailing slash, no path.
-  "vars": { "SITE_ORIGINS": "https://ambarcapoor.github.io" },
+  // AUTO_PUBLISH "yes": pieces that pass the check go straight on the shelf. "no": every piece waits for you.
+  "vars": { "SITE_ORIGINS": "https://ambarcapoor.github.io", "AUTO_PUBLISH": "yes" },
+  "triggers": { "crons": ["*/30 * * * *"] },
   "d1_databases": [{ "binding": "DB", "database_name": "knack" }],
   "kv_namespaces": [{ "binding": "AUDIO" }],
   "ai": { "binding": "AI" },
   "ratelimits": [
     { "name": "ADD_LIMIT", "namespace_id": "4101", "simple": { "limit": 6, "period": 60 } },
-    { "name": "DESK_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+    { "name": "DESK_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } },
+    { "name": "REPORT_LIMIT", "namespace_id": "4103", "simple": { "limit": 1, "period": 60 } }
   ]
 }

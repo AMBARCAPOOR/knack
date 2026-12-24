@@ -54,6 +54,8 @@ async function speak(options, tag, ms) {
   await page.fill('[name=name]', 'Test voice'); await page.fill('[name=trade]', 'Baker');
   await page.click('#send');
   await page.waitForSelector('#done:not([hidden])');
+  await page.waitForSelector('#placing a');
+  assert.equal(await page.textContent('#placing'), 'It’s on the shelf as Dough springs back slowly.');
   await shot(page, `${tag}-4-done`, true); await noSideScroll(page, 'done');
   const link = await page.textContent('#remove-link');
   await page.context().close();
@@ -70,6 +72,16 @@ async function write() {
   assert.ok(await page.isHidden('#playback'));
   await page.click('#send');
   await page.waitForSelector('#done:not([hidden])');
+  await page.context().close();
+}
+
+async function heldBack() {
+  const page = await visit('', PHONE);
+  await page.click('#write');
+  await page.fill('#words', 'Something with HARM in it, which the stand-in checker holds back.');
+  await page.click('#written');
+  await page.click('#send');
+  await page.waitForFunction(() => /A person needs to look/.test(document.querySelector('#placing').textContent));
   await page.context().close();
 }
 
@@ -126,35 +138,34 @@ try {
   await page.waitForSelector('#bare:not([hidden])');
   await shot(page, 'desktop-empty-shelf');
 
-  const [link] = await Promise.all([speak(PHONE, 'phone', 5000), speak(DESK, 'desktop', 6000), write(), tossed(), micBlocked(), offline(), askSomeone(PHONE, 'phone'), askSomeone(DESK, 'desktop')]);
+  const [link] = await Promise.all([speak(PHONE, 'phone', 5000), speak(DESK, 'desktop', 6000), write(), heldBack(), tossed(), micBlocked(), offline(), askSomeone(PHONE, 'phone'), askSomeone(DESK, 'desktop')]);
 
-  // The curator reviews and publishes everything.
+  // Only the doubtful one is waiting at the desk.
   page = await visit('desk.html', DESK);
   await page.fill('#key', 'wrong'); await page.click('#unlock button');
   await page.waitForSelector('#problem:not([hidden])');
   await page.fill('#key', CURATOR_KEY); await page.click('#unlock button');
   await page.waitForSelector('#work:not([hidden])');
-  assert.equal(await page.locator('#waiting article').count(), 3);
+  assert.equal(await page.locator('#waiting article').count(), 1);
+  assert.match(await page.textContent('#waiting .why'), /violence/);
   await shot(page, 'desktop-desk', true);
-  await page.click('#waiting article:has(button:text("Listen")) button:text("Listen")');
-  await page.waitForSelector('#waiting audio');
-  for (const title of ['One', 'Two', 'Three']) {
-    const n = await page.locator('#waiting article').count();
-    const first = page.locator('#waiting article').first();
-    await first.locator('[name=title]').fill(`Test piece ${title}`);
-    await first.locator('button:text("Put it on the shelf")').click();
-    await page.waitForFunction((was) => document.querySelectorAll('#waiting article').length === was - 1, n);
-  }
+  await page.locator('#published article button', { hasText: 'Listen' }).first().click();
+  await page.waitForSelector('#published audio');
+  await page.fill('#waiting [name=title]', 'A person said this one is fine');
+  await page.click('#waiting button:text("Put it on the shelf")');
+  await page.waitForFunction(() => document.querySelector('#waiting-title').textContent === 'Nothing waiting');
 
   for (const [options, tag] of [[PHONE, 'phone'], [DESK, 'desktop']]) {
     page = await visit('museum.html', options);
     await page.waitForSelector('.shelf li');
-    assert.equal(await page.locator('.shelf li').count(), 3);
+    assert.equal(await page.locator('.shelf li').count(), 4);
     await shot(page, `${tag}-shelf`); await noSideScroll(page, 'shelf');
     await page.locator('.shelf li', { hasText: 'Baker' }).first().locator('button').click();
     await page.waitForSelector('dialog[open]');
     await page.click('dialog button:text("Play")');
     await page.waitForFunction(() => /0:0[2-9] of/.test(document.querySelector('dialog .row span').textContent), null, { timeout: 8000 });
+    await page.click('dialog .report');
+    await page.waitForFunction(() => /been reported/.test(document.querySelector('dialog .report').textContent));
     await shot(page, `${tag}-piece`);
   }
 
@@ -164,10 +175,10 @@ try {
   await page.waitForFunction(() => document.querySelector('#title').textContent === 'It’s gone');
   page = await visit('museum.html', DESK);
   await page.waitForSelector('.shelf li');
-  assert.equal(await page.locator('.shelf li').count(), 2);
+  assert.equal(await page.locator('.shelf li').count(), 3);
 
   assert.deepEqual(problems, []);
-  console.log('PASS: recorded, played back, added, reviewed, published, heard, removed. QR codes scan.');
+  console.log('PASS: recorded, titled, published by itself, heard, reported, held back when doubtful, removed. QR codes scan.');
 } catch (error) {
   console.error('FAIL', error.message, problems);
   process.exitCode = 1;

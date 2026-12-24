@@ -22,7 +22,8 @@ const desk = (path = '', init = {}, key = CURATOR_KEY) =>
 const shelf = async () => (await (await fetch(`${base}/api/pieces`)).json()).pieces;
 const publish = (id, title = 'The dough answers back') => desk(`/${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', title }) });
 
-test('a recording waits for review, then goes on the shelf', async () => {
+// These send what the first version of the page sent, which promised a person would look first.
+test('pieces sent under the old promise still wait for a person', async () => {
   const res = await add({ name: 'Rosa', trade: 'Baker' });
   assert.equal(res.status, 201);
   const { id } = await res.json();
@@ -111,6 +112,105 @@ test('transcribes by itself, but never over a curator’s words', async () => {
   await desk(`/${id}`, { method: 'PATCH', body: JSON.stringify({ transcript: 'Fixed by hand' }) });
   await desk(`/${id}/transcribe`, { method: 'POST' });
   assert.equal(await read(), 'Fixed by hand');
+});
+
+const settle = async (id) => {
+  for (let i = 0; i < 60; i++) {
+    const piece = (await (await desk()).json()).pieces.find((p) => p.id === id);
+    if (piece?.status === 'published' || piece?.note) return piece;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('never settled');
+};
+const say = async (words) => (await add({ audio: undefined, words, consent: 'auto' })).json();
+
+test('a good piece titles itself and goes straight on the shelf', async () => {
+  const { id, removeKey } = await (await add({ consent: 'auto' })).json();
+  await settle(id);
+  const piece = (await shelf()).find((p) => p.id === id);
+  assert.equal(piece.title, 'Dough springs back slowly', 'tidied: capital, no quotes, no full stop');
+  assert.match(piece.transcript, /^Stand-in transcript/);
+  assert.ok(!('note' in piece) && !('reports' in piece));
+  const see = (key) => fetch(`${base}/api/pieces/${id}`, { headers: { 'X-Remove-Key': key } });
+  assert.deepEqual(await (await see(removeKey)).json(), { state: 'published', title: 'Dough springs back slowly' });
+  assert.equal((await see('wrong')).status, 403);
+  assert.equal((await fetch(`${base}/api/pieces/${id}/audio`)).status, 200);
+});
+
+test('doubtful pieces wait, and say why', async () => {
+  for (const [words, note] of [['HARM in this one here', /violence/], ['My PHONE number is in here', /private details/], ['NONSENSE nonsense nonsense', /sharing what they know/]]) {
+    const { id, removeKey } = await say(words);
+    const piece = await settle(id);
+    assert.equal(piece.status, 'waiting', words);
+    assert.match(piece.note, note);
+    assert.ok(!(await shelf()).some((p) => p.id === id));
+    assert.equal((await (await fetch(`${base}/api/pieces/${id}`, { headers: { 'X-Remove-Key': removeKey } })).json()).state, 'held');
+    await publish(id);
+    assert.ok((await shelf()).some((p) => p.id === id), 'a person can still put it up');
+  }
+  const { id } = await say('Good ADVICE about real work is fine');
+  assert.equal((await settle(id)).status, 'published');
+});
+
+test('if the AI fails, nothing is published, and it is picked up later', async () => {
+  const ids = [];
+  for (const words of ['OUTAGE while this one arrives', 'GARBLED reply for this one']) ids.push((await say(words)).id);
+  for (const id of ids) { const piece = await settle(id); assert.equal(piece.status, 'waiting'); assert.match(piece.note, /try again/); }
+  const db = await mf.getD1Database('DB', 'knack');
+  await db.prepare('UPDATE pieces SET created_at = ? WHERE id IN (?, ?)').bind('2020-01-01T00:00:00.000Z', ...ids).run();
+  const { AI } = await mf.getBindings('knack');
+  await AI.recover(true);
+  await (await mf.getWorker('knack')).scheduled({ cron: '*/30 * * * *' });
+  await AI.recover(false);
+  const after = (await (await desk()).json()).pieces;
+  assert.equal(after.find((p) => p.id === ids[0]).status, 'published');
+  assert.equal(after.find((p) => p.id === ids[1]).status, 'waiting');
+});
+
+test('three reports take a piece down, unless a person has vouched for it', async () => {
+  const { id } = await say('You can tell a melon is ripe by knocking');
+  await settle(id);
+  const report = (origin = ORIGIN) => fetch(`${base}/api/pieces/${id}/report`, { method: 'POST', headers: { Origin: origin } });
+  const up = async () => (await shelf()).some((p) => p.id === id);
+  assert.equal((await report('https://elsewhere.example')).status, 403);
+  await report(); await report();
+  assert.ok(await up());
+  await report();
+  assert.ok(!(await up()));
+  assert.match((await settle(id)).note, /several reports/);
+  await publish(id);
+  await report(); await report(); await report(); await report();
+  assert.ok(await up());
+});
+
+test('one person can’t report a piece down alone, and publishing can be switched off', async () => {
+  const other = startApi({ reportLimit: 1, autoPublish: 'no' });
+  try {
+    const at = (await other.ready).origin;
+    const { id } = await (await add({ consent: 'auto' }, { Origin: ORIGIN }, at)).json();
+    const read = async () => (await (await fetch(`${at}/api/desk/pieces`, { headers: { Authorization: `Bearer ${CURATOR_KEY}` } })).json()).pieces[0];
+    for (let i = 0; i < 60 && !(await read()).title; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await read()).status, 'waiting');
+    assert.equal((await read()).title, 'Dough springs back slowly', 'still titled, ready for a person');
+    const db = await other.getD1Database('DB', 'knack');
+    await db.prepare(`UPDATE pieces SET status = 'published', published_at = 'x'`).run();
+    for (let i = 0; i < 4; i++) await fetch(`${at}/api/pieces/${id}/report`, { method: 'POST', headers: { Origin: ORIGIN } });
+    assert.equal((await read()).reports, 1);
+  } finally { await other.dispose(); }
+});
+
+test('a database from the first version is upgraded in place', async () => {
+  const old = startApi();
+  try {
+    const at = (await old.ready).origin;
+    const db = await old.getD1Database('DB', 'knack');
+    await db.prepare(`CREATE TABLE pieces (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'waiting', kind TEXT NOT NULL, question TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', trade TEXT NOT NULL DEFAULT '', place TEXT NOT NULL DEFAULT '', transcript TEXT NOT NULL DEFAULT '', seconds REAL NOT NULL DEFAULT 0, shape TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', remove_hash TEXT NOT NULL, created_at TEXT NOT NULL, published_at TEXT)`).run();
+    await db.prepare(`INSERT INTO pieces (id, status, kind, question, title, shape, remove_hash, created_at, published_at) VALUES ('00000000000000aa', 'published', 'words', 'miss', 'An older piece', '[0,0,0,0,0,0,0,1]', 'x', '2026-12-24', '2026-12-24')`).run();
+    const [a, b] = await Promise.all([fetch(`${at}/api/pieces`), fetch(`${at}/api/pieces`)]);
+    assert.equal((await a.json()).pieces[0].title, 'An older piece');
+    assert.equal(b.status, 200);
+    assert.equal((await add({ consent: 'auto' }, { Origin: ORIGIN }, at)).status, 201);
+  } finally { await old.dispose(); }
 });
 
 test('only the museum’s own site gets browser access', async () => {

@@ -29,6 +29,14 @@ function open(piece) {
   const play = el('button', { type: 'button', className: 'button' }, 'Play');
   const copyLink = el('button', { type: 'button', className: 'link' }, 'Copy link');
   const close = el('button', { type: 'button', className: 'link close' }, 'Close');
+  const report = el('button', { type: 'button', className: 'link report' }, 'Report this piece');
+  report.onclick = async () => {
+    report.disabled = true;
+    try {
+      await call(`/api/pieces/${piece.id}/report`, { method: 'POST' });
+      report.textContent = 'Thanks. It’s been reported.';
+    } catch (error) { report.disabled = false; trouble.textContent = error.message; trouble.hidden = false; }
+  };
   const trouble = el('p', { className: 'problem', role: 'alert', hidden: true });
   // The object fills from the foot up as you listen.
   const fill = (done) => { lit.style.clipPath = `inset(${(1 - done) * 82 + (done >= 1 ? -82 : 0)}% 0 0 0)`; };
@@ -57,7 +65,8 @@ function open(piece) {
       el('div', { className: 'row' }, voice ? play : null, voice ? time : null, copyLink),
       trouble,
       el('p', { className: 'asked' }, questionText(piece.question)),
-      el('p', { className: 'said', dir: 'auto' }, piece.transcript))));
+      el('p', { className: 'said', dir: 'auto' }, piece.transcript),
+      report)));
   if (!dialog.open) dialog.showModal();
 }
 

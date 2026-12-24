@@ -1,9 +1,15 @@
 // Knack API. One Cloudflare Worker: D1 holds the labels, KV holds the audio.
-// Nothing is public until a curator publishes it.
+// Each piece is transcribed, titled and checked by computer, then goes straight on the
+// shelf. Anything doubtful waits at the desk for a person.
 import { Buffer } from 'node:buffer';
+import { check } from './check.mjs';
+import { questionText } from '../docs/js/questions.js';
 
 const MAX_AUDIO = 6 * 1024 * 1024;
-const MAX_WAITING = 500; // stops a flood from filling the free storage
+const MAX_WAITING = 500; // these two stop a flood from filling the free storage
+const MAX_PER_DAY = 300;
+const MAX_ATTEMPTS = 50; // retried every half hour, so a day's outage or used-up free AI quota sorts itself out
+const REPORTS_TO_HIDE = 3;
 const LIMITS = { question: 40, name: 60, trade: 80, place: 80, title: 120, words: 4000, transcript: 20000 };
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS pieces (
@@ -23,10 +29,28 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS pieces (
   created_at TEXT NOT NULL,
   published_at TEXT
 )`;
+// Added after the first version went live, so older databases need them too.
+const LATER_COLUMNS = {
+  auto: 'INTEGER NOT NULL DEFAULT 0', // the sender agreed to it going up without a person seeing it first
+  attempts: 'INTEGER NOT NULL DEFAULT 0',
+  checked_at: 'TEXT',
+  note: "TEXT NOT NULL DEFAULT ''", // why it's waiting
+  reports: 'INTEGER NOT NULL DEFAULT 0',
+  vouched: 'INTEGER NOT NULL DEFAULT 0', // a person put it on the shelf, so reports no longer hide it
+};
 
 let ready;
-const prepare = (env) =>
-  (ready ??= env.DB.prepare(SCHEMA).run().catch((e) => { ready = undefined; throw e; }));
+async function setUp(env) {
+  await env.DB.prepare(SCHEMA).run();
+  const { results } = await env.DB.prepare('PRAGMA table_info(pieces)').all();
+  const have = new Set(results.map((column) => column.name));
+  for (const [name, type] of Object.entries(LATER_COLUMNS)) {
+    if (have.has(name)) continue;
+    await env.DB.prepare(`ALTER TABLE pieces ADD COLUMN ${name} ${type}`).run()
+      .catch((e) => { if (!/duplicate column/i.test(e.message)) throw e; }); // another copy of the Worker got there first
+  }
+}
+const prepare = (env) => (ready ??= setUp(env).catch((e) => { ready = undefined; throw e; }));
 
 class Refusal extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -95,7 +119,7 @@ const publicView = (row) => ({
   place: row.place, transcript: row.transcript, seconds: row.seconds, shape: JSON.parse(row.shape),
   publishedAt: row.published_at,
 });
-const deskView = (row) => ({ ...publicView(row), status: row.status, createdAt: row.created_at });
+const deskView = (row) => ({ ...publicView(row), status: row.status, createdAt: row.created_at, note: row.note, reports: row.reports });
 
 async function transcribe(env, id) {
   if (!env.AI) return null;
@@ -111,6 +135,29 @@ async function transcribe(env, id) {
   return text;
 }
 
+// Transcribe, title, check, and publish if all is well. Runs after the sender has their answer.
+async function placePiece(env, id) {
+  if (!env.AI) return;
+  await env.DB.prepare('UPDATE pieces SET attempts = attempts + 1 WHERE id = ?').bind(id).run();
+  let row = await env.DB.prepare('SELECT * FROM pieces WHERE id = ?').bind(id).first();
+  if (!row) return; // the sender already erased it
+  try {
+    if (row.kind === 'voice' && !row.transcript) row.transcript = (await transcribe(env, id)) || '';
+    const who = [row.name, row.trade, row.place].filter(Boolean).join(', ');
+    const { title, ok, note } = await check(env.AI, { question: questionText(row.question), words: row.transcript, who });
+    const publish = ok && row.auto === 1 && env.AUTO_PUBLISH !== 'no';
+    const now = new Date().toISOString();
+    // Only touches pieces still waiting, so it never undoes what a person decided meanwhile.
+    await env.DB.prepare(
+      `UPDATE pieces SET title = CASE title WHEN '' THEN ? ELSE title END, note = ?, checked_at = ?, status = ?, published_at = ?
+       WHERE id = ? AND status = 'waiting' AND checked_at IS NULL`,
+    ).bind(title, note, now, publish ? 'published' : 'waiting', publish ? now : null, id).run();
+  } catch (error) {
+    console.error('check failed', id, error.message);
+    await env.DB.prepare(`UPDATE pieces SET note = 'The computer couldn’t check this one yet. It will try again.' WHERE id = ? AND checked_at IS NULL`).bind(id).run();
+  }
+}
+
 async function addPiece(request, env, ctx) {
   const origin = request.headers.get('Origin');
   if (!allowedOrigins(env).includes(origin)) throw new Refusal(403, 'Recordings can only be added from the museum’s own page.');
@@ -124,14 +171,18 @@ async function addPiece(request, env, ctx) {
   let form;
   try { form = await request.formData(); } catch { throw new Refusal(400, 'That didn’t arrive in one piece. Please try again.'); }
   if (form.get('website')) return json({ id: randomKey(8), removeKey: randomKey(16) }, 201); // hidden field: only bots fill it in
-  if (form.get('consent') !== 'yes') throw new Refusal(400, 'We need your OK before adding this.');
+  // 'auto' is what today's page sends. 'yes' came from pages that promised a person would look first.
+  const consent = form.get('consent');
+  if (!['yes', 'auto'].includes(consent)) throw new Refusal(400, 'We need your OK before adding this.');
 
   const question = clean(form.get('question'), LIMITS.question);
-  if (!/^[a-z0-9-]+$/.test(question)) throw new Refusal(400, 'That question isn’t one of ours.');
+  if (!questionText(question)) throw new Refusal(400, 'That question isn’t one of ours.');
   const shape = readShape(form.get('shape'));
 
   const waiting = await env.DB.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE status = 'waiting'`).first('n');
   if (waiting >= MAX_WAITING) throw new Refusal(503, 'The museum has more recordings waiting than it can hold. Please try again in a few days.');
+  const today = await env.DB.prepare('SELECT COUNT(*) AS n FROM pieces WHERE created_at > ?').bind(new Date(Date.now() - 86_400_000).toISOString()).first('n');
+  if (today >= MAX_PER_DAY) throw new Refusal(503, 'The museum has had a very busy day and is full for now. Please try again tomorrow.');
 
   const audio = form.get('audio');
   const words = clean(form.get('words'), LIMITS.words);
@@ -153,17 +204,17 @@ async function addPiece(request, env, ctx) {
   const removeKey = randomKey(16);
   try {
     await env.DB.prepare(
-      `INSERT INTO pieces (id, kind, question, name, trade, place, transcript, seconds, shape, mime, remove_hash, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO pieces (id, kind, question, name, trade, place, transcript, seconds, shape, mime, remove_hash, created_at, auto)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(id, kind, question, clean(form.get('name'), LIMITS.name), clean(form.get('trade'), LIMITS.trade),
       clean(form.get('place'), LIMITS.place), kind === 'words' ? words : '', seconds, shape, mime,
-      await sha256(removeKey), new Date().toISOString()).run();
+      await sha256(removeKey), new Date().toISOString(), consent === 'auto' ? 1 : 0).run();
   } catch (error) {
     if (kind === 'voice') await env.AUDIO.delete(id); // don't keep a recording nobody can find or remove
     throw error;
   }
 
-  if (kind === 'voice') ctx.waitUntil(transcribe(env, id).catch((e) => console.error('transcription failed', id, e.message)));
+  ctx.waitUntil(placePiece(env, id));
   return json({ id, removeKey }, 201);
 }
 
@@ -227,8 +278,10 @@ async function desk(request, env, path) {
     const title = pick('title');
     if (status === 'published' && !title) throw new Refusal(400, 'Give it a title before it goes on the shelf.');
     const publishedAt = status === 'published' ? row.published_at || new Date().toISOString() : null;
-    await env.DB.prepare('UPDATE pieces SET status=?, title=?, transcript=?, name=?, trade=?, place=?, published_at=? WHERE id=?')
-      .bind(status, title, pick('transcript'), pick('name'), pick('trade'), pick('place'), publishedAt, id).run();
+    await env.DB.prepare(`UPDATE pieces SET status=?, title=?, transcript=?, name=?, trade=?, place=?, published_at=?, vouched=?,
+        note='', reports=CASE ? WHEN 1 THEN 0 ELSE reports END, checked_at=COALESCE(checked_at, ?) WHERE id=?`)
+      .bind(status, title, pick('transcript'), pick('name'), pick('trade'), pick('place'), publishedAt,
+        status === 'published' ? 1 : 0, status === 'published' ? 1 : 0, new Date().toISOString(), id).run();
     return json({ piece: deskView(await findPiece(env, id)) });
   }
   throw new Refusal(405, 'That isn’t something the desk can do.');
@@ -255,16 +308,33 @@ async function route(request, env, ctx) {
     return json({ pieces: results.map(publicView) });
   }
 
-  const [, id, audio] = /^\/api\/pieces\/([a-f0-9]{16})(\/audio)?$/.exec(path) || [];
+  const [, id, action] = /^\/api\/pieces\/([a-f0-9]{16})(?:\/(audio|report))?$/.exec(path) || [];
   if (!id) throw new Refusal(404, 'Nothing here.');
   const row = await findPiece(env, id);
-  if (audio && method === 'GET') {
+  const isSender = async () => {
+    const given = request.headers.get('X-Remove-Key') || '';
+    return Boolean(given) && (await sha256(given)) === row.remove_hash;
+  };
+  if (!action && method === 'GET') { // lets the sender see where theirs has got to
+    if (!(await isSender())) throw new Refusal(403, 'This link doesn’t match that piece.');
+    const state = row.status === 'published' ? 'published' : row.checked_at || row.attempts >= MAX_ATTEMPTS ? 'held' : 'checking';
+    return json({ state, title: row.title });
+  }
+  if (action === 'report' && method === 'POST') {
+    if (!allowedOrigins(env).includes(request.headers.get('Origin'))) throw new Refusal(403, 'Reports can only come from the museum’s own page.');
+    if (row.status !== 'published') throw new Refusal(404, 'That piece isn’t in the museum.');
+    if (await overLimit(env.REPORT_LIMIT, `${request.headers.get('CF-Connecting-IP') || 'unknown'}:${id}`)) return json({ reported: true }); // one person, one report
+    await env.DB.prepare('UPDATE pieces SET reports = reports + 1 WHERE id = ?').bind(id).run();
+    await env.DB.prepare(`UPDATE pieces SET status = 'waiting', published_at = NULL, note = 'Taken down after several reports.'
+      WHERE id = ? AND vouched = 0 AND reports >= ?`).bind(id, REPORTS_TO_HIDE).run();
+    return json({ reported: true });
+  }
+  if (action === 'audio' && method === 'GET') {
     if (row.status !== 'published') throw new Refusal(404, 'That piece isn’t in the museum.');
     return sendAudio(request, env, row);
   }
-  if (!audio && method === 'DELETE') {
-    const given = request.headers.get('X-Remove-Key') || '';
-    if (!given || (await sha256(given)) !== row.remove_hash) throw new Refusal(403, 'This link can’t remove that piece.');
+  if (!action && method === 'DELETE') {
+    if (!(await isSender())) throw new Refusal(403, 'This link can’t remove that piece.');
     await erase(env, id);
     return json({ removed: true });
   }
@@ -272,6 +342,15 @@ async function route(request, env, ctx) {
 }
 
 export default {
+  // Picks up anything the first try missed.
+  async scheduled(event, env) {
+    await prepare(env);
+    const { results } = await env.DB.prepare(
+      `SELECT id FROM pieces WHERE status = 'waiting' AND checked_at IS NULL AND attempts < ? AND created_at < ? ORDER BY attempts, created_at LIMIT 5`,
+    ).bind(MAX_ATTEMPTS, new Date(Date.now() - 120_000).toISOString()).all();
+    for (const { id } of results) await placePiece(env, id);
+  },
+
   async fetch(request, env, ctx) {
     let response;
     try {

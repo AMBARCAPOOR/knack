@@ -10,11 +10,13 @@
     "test:browser": "node test/browser.mjs",
     "dev": "node test/dev-server.mjs",
     "deploy": "wrangler deploy",
-    "share-kit": "node tools/share-kit.mjs"
+    "share-kit": "node tools/share-kit.mjs",
+    "try-check": "node tools/try-check.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.1",
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "esbuild": "^0.28.2",
     "jsqr": "^1.4.0",
     "miniflare": "^5.20261217.1",
     "playwright-core": "^1.66.1",

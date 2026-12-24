@@ -53,6 +53,8 @@ function card(piece) {
     new Turning({ seed: piece.id }).draw(piece.shape, { seconds: piece.seconds || 45 }).node,
     el('div', {},
       el('p', { className: 'meta' }, `${questionText(piece.question)} Added ${new Date(piece.createdAt).toLocaleString()}`),
+      piece.note ? el('p', { className: 'why' }, piece.note) : null,
+      piece.reports ? el('p', { className: 'why' }, piece.reports === 1 ? 'Reported once.' : `Reported ${piece.reports} times.`) : null,
       sound, titleLabel, el('div', { className: 'fields' }, nameLabel, tradeLabel, placeLabel), transcriptLabel, trouble,
       el('div', { className: 'row' },
         waiting
@@ -78,7 +80,7 @@ async function load() {
   audioUrls.forEach(URL.revokeObjectURL);
   audioUrls = [];
   const waiting = pieces.filter((p) => p.status === 'waiting').reverse(); // oldest first
-  const published = pieces.filter((p) => p.status === 'published');
+  const published = pieces.filter((p) => p.status === 'published').sort((a, b) => b.reports - a.reports); // reported first
   $('#waiting-title').textContent = waiting.length ? `Waiting for you (${waiting.length})` : 'Nothing waiting';
   $('#published-title').textContent = `On the shelf (${published.length})`;
   $('#waiting').replaceChildren(...waiting.map(card));

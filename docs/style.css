@@ -125,6 +125,7 @@ dialog::backdrop { background: rgb(20 28 60 / 0.7); }
 .playing .turning:first-child { opacity: 0.35; }
 .playing .turning:last-child { position: absolute; inset: 0; }
 .close { float: right; }
+.report { margin-top: 1rem; font-size: 1rem; color: var(--quiet); }
 @media (max-width: 40rem) { .piece { grid-template-columns: 1fr; gap: 1rem; } .playing { width: 7.5rem; } }
 
 /* Ask someone */
@@ -151,6 +152,7 @@ legend { font-weight: 700; margin-bottom: 0.5rem; padding: 0; }
 .desk article input, .desk article textarea { background: var(--wall); }
 .desk textarea { min-height: 8rem; }
 .desk audio { width: 100%; }
+.desk .why { font-weight: 700; color: #9c1f0e; }
 .desk .meta { color: var(--quiet); font-size: 1rem; }
 .desk h2 { margin-top: 2.5rem; font-size: 1.6rem; }
 .danger { color: #9c1f0e; }

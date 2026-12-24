@@ -1,7 +1,7 @@
 import { API, MAX_SECONDS } from './config.js';
 import { QUESTIONS, questionText, readAsk } from './questions.js';
 import { Turning, Loudness, shapeFrom, shapeFromWords } from './turning.js';
-import { $, call, clock, copy, share } from './common.js';
+import { $, el, call, clock, copy, share } from './common.js';
 
 const page = $('#answer');
 const steps = ['start', 'soon', 'talking', 'writing', 'review', 'done'];
@@ -124,8 +124,8 @@ function review(made) {
   $('#listen').textContent = 'Listen back';
   $('#listen-time').textContent = voice ? clock(piece.seconds) : '';
   $('#consent').textContent = voice
-    ? 'Anyone will be able to hear this. A person reviews it first, and a computer writes out the words.'
-    : 'Anyone will be able to read this. A person reviews it first.';
+    ? 'Anyone will be able to hear this. A computer writes out the words, gives it a title and checks it, then it goes straight on the shelf.'
+    : 'Anyone will be able to read this. A computer gives it a title and checks it, then it goes straight on the shelf.';
   if (voice) player.src = piece.url;
   show('review');
 }
@@ -135,7 +135,7 @@ async function addIt(event) {
   problem('#add-problem');
   player.pause();
   const form = new FormData($('#add'));
-  form.set('consent', 'yes');
+  form.set('consent', 'auto');
   form.set('question', ask.id);
   form.set('shape', JSON.stringify(piece.shape));
   if (piece.kind === 'voice') {
@@ -153,6 +153,7 @@ async function addIt(event) {
     if (piece.url) URL.revokeObjectURL(piece.url);
     piece = null;
     show('done');
+    followUp(id, removeKey);
   } catch (error) {
     problem('#add-problem', `${error.message} Your answer is still here.`);
     if (piece.kind === 'voice') {
@@ -164,6 +165,24 @@ async function addIt(event) {
     $('#send').disabled = $('#toss').disabled = false;
     $('#send').textContent = 'Add it to the museum';
   }
+}
+
+// Tells the sender when their piece has reached the shelf, and what it was called.
+async function followUp(id, removeKey) {
+  const box = $('#placing');
+  box.textContent = 'Putting it on the shelf…';
+  for (let tries = 0; tries < 20; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const { state, title } = await call(`/api/pieces/${id}`, { headers: { 'X-Remove-Key': removeKey } }).catch(() => ({}));
+    if (state === 'published') {
+      return box.replaceChildren('It’s on the shelf as ', el('a', { href: `museum.html#${id}`, dir: 'auto' }, title), '.');
+    }
+    if (state === 'held') {
+      box.textContent = 'A person needs to look at this one before it goes on the shelf, so it may take a while.';
+      return;
+    }
+  }
+  box.textContent = 'This is taking longer than usual. It’ll go on the shelf once it’s been checked.';
 }
 
 $('#record').onclick = startTalking;
