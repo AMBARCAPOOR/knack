@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The shelf | Knack</title>
+<meta name="description" content="Things people know by doing, in their own voices.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://localhost:8787 https://*.workers.dev; media-src blob: http://localhost:8787 https://*.workers.dev; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta property="og:title" content="The shelf | Knack">
+<meta property="og:description" content="Things people know by doing, in their own voices.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://ambarcapoor.github.io/knack/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#e6ebef">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preload" href="fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar"><a class="mark" href="./">Knack</a>
+<nav aria-label="Main">
+<a href="museum.html" aria-current="page">The shelf</a>
+<a href="ask.html">Ask someone</a></nav></header>
+<main>
+  <div class="intro">
+    <h1>Things people know by doing</h1>
+    <p>Each object was shaped by someone’s voice: loud is wide, quiet is narrow. Pick one up to hear what they know.</p>
+  </div>
+  <label class="search" id="search-box" hidden>Search the shelf<input type="search" id="search" placeholder="baker, engine, Lisbon"></label>
+  <p id="status" role="status">Fetching the shelf…</p>
+  <ul class="shelf" id="shelf"></ul>
+  <div class="bare" id="bare" hidden>
+    <h2>The shelf is empty</h2>
+    <p>Somebody has to go first. It takes about a minute.</p>
+    <a class="button" href="./">Add the first piece</a>
+  </div>
+</main>
+<dialog id="piece" aria-labelledby="piece-title"></dialog>
+<script type="module" src="js/museum.js"></script>
+</body>
+</html>

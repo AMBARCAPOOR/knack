@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knack</title>
+<meta name="description" content="A museum of things people know by doing. One question, answer out loud, done. No app, no sign-up.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://localhost:8787 https://*.workers.dev; media-src blob: http://localhost:8787 https://*.workers.dev; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta property="og:title" content="Knack">
+<meta property="og:description" content="A museum of things people know by doing. One question, answer out loud, done. No app, no sign-up.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://ambarcapoor.github.io/knack/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#23429f">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preload" href="fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class=blue>
+<header class="bar"><a class="mark" href="./">Knack</a>
+<nav aria-label="Main">
+<a href="museum.html">The shelf</a>
+<a href="ask.html">Ask someone</a></nav></header>
+<main class="answer" id="answer">
+  <div class="ask">
+    <p class="from" id="from" hidden></p>
+    <h1 id="question" tabindex="-1">What can you tell by touch, sound or smell that a beginner would miss?</h1>
+  </div>
+
+  <section class="step" id="start">
+    <p class="problem" id="start-problem" role="alert" hidden></p>
+    <p id="notice" role="status" hidden></p>
+    <button class="record" id="record" type="button"><span class="disc"></span><span>Tap and talk</span></button>
+    <p>A minute is plenty. You’ll hear it back before you decide anything.</p>
+    <div class="row">
+      <button class="link" id="another" type="button">Ask me something else</button>
+      <button class="link" id="write" type="button">I’d rather write it</button>
+    </div>
+    <p class="about">Knack is a museum of things people know by doing and never wrote down.</p>
+  </section>
+
+  <section class="step" id="soon" hidden>
+    <h2>Opening soon</h2>
+    <p>Knack is a museum of things people know by doing and never wrote down. It isn’t taking recordings yet.</p>
+  </section>
+
+  <section class="step" id="talking" hidden>
+    <p class="time" id="time">0:00</p>
+    <p id="talk-note" role="status">Your voice is shaping the wood.</p>
+    <button class="record stop" id="stop" type="button"><span class="disc"></span><span>I’m done</span></button>
+  </section>
+
+  <section class="step" id="writing" hidden>
+    <label for="words">Your answer</label>
+    <textarea id="words" rows="6" maxlength="4000"></textarea>
+    <div class="row">
+      <button class="button" id="written" type="button">Continue</button>
+      <button class="link" id="unwrite" type="button">I’ll say it instead</button>
+    </div>
+  </section>
+
+  <section class="step" id="review" hidden>
+    <h2 id="review-title" tabindex="-1">Here’s what you made</h2>
+    <div class="row" id="playback"><button class="button" id="listen" type="button">Listen back</button><span id="listen-time"></span></div>
+    <form id="add">
+      <p>If you like, say who’s talking. All three are optional.</p>
+      <div class="fields">
+        <label>First name<input type="text" name="name" maxlength="60" autocomplete="off"></label>
+        <label>What you do<input type="text" name="trade" maxlength="80" autocomplete="off"></label>
+        <label>Where<input type="text" name="place" maxlength="80" autocomplete="off"></label>
+      </div>
+      <label class="trap" aria-hidden="true">Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label>
+      <p id="consent"></p>
+      <p class="problem" id="add-problem" role="alert" hidden></p>
+      <div class="row">
+        <button class="button" id="send" type="submit">Add it to the museum</button>
+        <button class="link" id="toss" type="button">Throw it away</button>
+        <a class="link" id="keep" hidden>Save a copy to this device</a>
+      </div>
+    </form>
+  </section>
+
+  <section class="step" id="done" hidden>
+    <h2 id="done-title" tabindex="-1">Thank you. We’ve got it.</h2>
+    <p>Someone will review it before it goes on the shelf.</p>
+    <p>If you ever want it gone, this private link erases it. It’s the only way, so keep it somewhere.</p>
+    <span class="linkbox" id="remove-link"></span>
+    <div class="row">
+      <button class="button" id="save-link" type="button">Send it to yourself</button>
+      <button class="link" id="copy-link" type="button">Copy the link</button>
+    </div>
+    <p>Who else should be in here? <a href="ask.html">Ask someone you know</a></p>
+  </section>
+
+  <div class="lathe" id="lathe"></div>
+</main>
+<div class="bench" aria-hidden="true"></div>
+<noscript><p class="problem">Knack needs JavaScript to record your voice. Please switch it on and reload.</p></noscript>
+<script type="module" src="js/answer.js"></script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask someone | Knack</title>
+<meta name="description" content="Pick a question and send it to someone who knows something worth keeping.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://localhost:8787 https://*.workers.dev; media-src blob: http://localhost:8787 https://*.workers.dev; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta property="og:title" content="Ask someone | Knack">
+<meta property="og:description" content="Pick a question and send it to someone who knows something worth keeping.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://ambarcapoor.github.io/knack/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#e6ebef">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preload" href="fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar"><a class="mark" href="./">Knack</a>
+<nav aria-label="Main">
+<a href="museum.html">The shelf</a>
+<a href="ask.html" aria-current="page">Ask someone</a></nav></header>
+<main class="asking">
+  <form id="form">
+    <h1>Who do you know that knows things?</h1>
+    <fieldset><legend>Pick a question for them</legend><div id="choices"></div></fieldset>
+    <label>Your first name, so they know who’s asking (optional)<input type="text" id="from" maxlength="30" autocomplete="off"></label>
+    <div class="row">
+      <button class="button" id="send" type="button">Send it</button>
+      <button class="link" id="copy" type="button">Copy the link</button>
+    </div>
+  </form>
+  <section class="sign blue" aria-label="Printable sign">
+    <p class="sign-from" id="sign-from" hidden></p>
+    <h2 id="sign-question"></h2>
+    <div class="code" id="code"></div>
+    <p>Point your phone here and answer out loud. A minute is plenty. No app, no sign-up.</p>
+    <p class="address" id="address"></p>
+    <p class="sign-mark">Knack</p>
+    <p>A museum of things people know by doing.</p>
+    <div class="row"><button class="button" id="print" type="button">Print this sign</button></div>
+  </section>
+</main>
+<script type="module" src="js/ask.js"></script>
+</body>
+</html>

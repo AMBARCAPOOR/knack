@@ -1,0 +1,288 @@
+// Knack API. One Cloudflare Worker: D1 holds the labels, KV holds the audio.
+// Nothing is public until a curator publishes it.
+import { Buffer } from 'node:buffer';
+
+const MAX_AUDIO = 6 * 1024 * 1024;
+const MAX_WAITING = 500; // stops a flood from filling the free storage
+const LIMITS = { question: 40, name: 60, trade: 80, place: 80, title: 120, words: 4000, transcript: 20000 };
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS pieces (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  kind TEXT NOT NULL,
+  question TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  trade TEXT NOT NULL DEFAULT '',
+  place TEXT NOT NULL DEFAULT '',
+  transcript TEXT NOT NULL DEFAULT '',
+  seconds REAL NOT NULL DEFAULT 0,
+  shape TEXT NOT NULL,
+  mime TEXT NOT NULL DEFAULT '',
+  remove_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  published_at TEXT
+)`;
+
+let ready;
+const prepare = (env) =>
+  (ready ??= env.DB.prepare(SCHEMA).run().catch((e) => { ready = undefined; throw e; }));
+
+class Refusal extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+const allowedOrigins = (env) => (env.SITE_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+function withCors(request, env, response) {
+  const origin = request.headers.get('Origin');
+  const out = new Response(response.body, response);
+  if (origin && allowedOrigins(env).includes(origin)) out.headers.set('Access-Control-Allow-Origin', origin);
+  out.headers.append('Vary', 'Origin');
+  out.headers.set('X-Content-Type-Options', 'nosniff');
+  return out;
+}
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
+  });
+
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const sha256 = async (text) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+const randomKey = (bytes) => hex(crypto.getRandomValues(new Uint8Array(bytes)));
+
+// Compares hashes so the time taken says nothing about the secret.
+async function sameSecret(given, expected) {
+  if (!given || !expected) return false;
+  const [a, b] = await Promise.all([sha256(given), sha256(expected)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function clean(value, limit) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, limit);
+}
+
+// Trust the bytes, not the label the browser sent.
+function sniff(bytes) {
+  const ascii = (from, to) => String.fromCharCode(...bytes.slice(from, to));
+  if (ascii(4, 8) === 'ftyp') return 'audio/mp4';
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'audio/webm';
+  if (ascii(0, 4) === 'OggS') return 'audio/ogg';
+  return null;
+}
+
+function readShape(raw) {
+  let shape;
+  try { shape = JSON.parse(raw); } catch { shape = null; }
+  const ok = Array.isArray(shape) && shape.length >= 8 && shape.length <= 64 &&
+    shape.every((n) => typeof n === 'number' && n >= 0 && n <= 1);
+  if (!ok) throw new Refusal(400, 'That recording arrived incomplete. Please try again.');
+  return JSON.stringify(shape.map((n) => Math.round(n * 1000) / 1000));
+}
+
+async function overLimit(limiter, key) {
+  if (!limiter) return false;
+  return !(await limiter.limit({ key })).success;
+}
+
+const publicView = (row) => ({
+  id: row.id, kind: row.kind, question: row.question, title: row.title, name: row.name, trade: row.trade,
+  place: row.place, transcript: row.transcript, seconds: row.seconds, shape: JSON.parse(row.shape),
+  publishedAt: row.published_at,
+});
+const deskView = (row) => ({ ...publicView(row), status: row.status, createdAt: row.created_at });
+
+async function transcribe(env, id) {
+  if (!env.AI) return null;
+  const audio = await env.AUDIO.get(id, 'arrayBuffer');
+  if (!audio) return null;
+  const result = await env.AI.run('@cf/openai/whisper-large-v3-turbo', {
+    audio: Buffer.from(audio).toString('base64'),
+    vad_filter: true,
+  });
+  const text = clean(result?.text ?? '', LIMITS.transcript);
+  // Never overwrite words a curator has already typed.
+  if (text) await env.DB.prepare(`UPDATE pieces SET transcript = ? WHERE id = ? AND transcript = ''`).bind(text, id).run();
+  return text;
+}
+
+async function addPiece(request, env, ctx) {
+  const origin = request.headers.get('Origin');
+  if (!allowedOrigins(env).includes(origin)) throw new Refusal(403, 'Recordings can only be added from the museum’s own page.');
+  if (Number(request.headers.get('Content-Length') || 0) > MAX_AUDIO + 100_000) {
+    throw new Refusal(413, 'That recording is too long to add. Try keeping it under three minutes.');
+  }
+  if (await overLimit(env.ADD_LIMIT, request.headers.get('CF-Connecting-IP') || 'unknown')) {
+    throw new Refusal(429, 'That’s a lot at once. Please wait a minute and try again.');
+  }
+
+  let form;
+  try { form = await request.formData(); } catch { throw new Refusal(400, 'That didn’t arrive in one piece. Please try again.'); }
+  if (form.get('website')) return json({ id: randomKey(8), removeKey: randomKey(16) }, 201); // hidden field: only bots fill it in
+  if (form.get('consent') !== 'yes') throw new Refusal(400, 'We need your OK before adding this.');
+
+  const question = clean(form.get('question'), LIMITS.question);
+  if (!/^[a-z0-9-]+$/.test(question)) throw new Refusal(400, 'That question isn’t one of ours.');
+  const shape = readShape(form.get('shape'));
+
+  const waiting = await env.DB.prepare(`SELECT COUNT(*) AS n FROM pieces WHERE status = 'waiting'`).first('n');
+  if (waiting >= MAX_WAITING) throw new Refusal(503, 'The museum has more recordings waiting than it can hold. Please try again in a few days.');
+
+  const audio = form.get('audio');
+  const words = clean(form.get('words'), LIMITS.words);
+  const id = randomKey(8);
+  let kind = 'words', mime = '', seconds = 0;
+
+  if (audio && typeof audio !== 'string') {
+    if (audio.size > MAX_AUDIO) throw new Refusal(413, 'That recording is too long to add. Try keeping it under three minutes.');
+    const bytes = await audio.arrayBuffer();
+    mime = sniff(new Uint8Array(bytes, 0, Math.min(16, bytes.byteLength)));
+    if (!mime) throw new Refusal(415, 'That doesn’t look like a recording we can play.');
+    kind = 'voice';
+    seconds = Math.min(600, Math.max(0, Number(form.get('seconds')) || 0));
+    await env.AUDIO.put(id, bytes);
+  } else if (words.length < 10) {
+    throw new Refusal(400, 'There’s nothing here yet. Add a sentence or two.');
+  }
+
+  const removeKey = randomKey(16);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO pieces (id, kind, question, name, trade, place, transcript, seconds, shape, mime, remove_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(id, kind, question, clean(form.get('name'), LIMITS.name), clean(form.get('trade'), LIMITS.trade),
+      clean(form.get('place'), LIMITS.place), kind === 'words' ? words : '', seconds, shape, mime,
+      await sha256(removeKey), new Date().toISOString()).run();
+  } catch (error) {
+    if (kind === 'voice') await env.AUDIO.delete(id); // don't keep a recording nobody can find or remove
+    throw error;
+  }
+
+  if (kind === 'voice') ctx.waitUntil(transcribe(env, id).catch((e) => console.error('transcription failed', id, e.message)));
+  return json({ id, removeKey }, 201);
+}
+
+const findPiece = async (env, id) => {
+  const row = await env.DB.prepare('SELECT * FROM pieces WHERE id = ?').bind(id).first();
+  if (!row) throw new Refusal(404, 'That piece isn’t in the museum.');
+  return row;
+};
+
+async function erase(env, id) {
+  await env.AUDIO.delete(id);
+  await env.DB.prepare('DELETE FROM pieces WHERE id = ?').bind(id).run();
+}
+
+// Safari only plays audio from servers that answer byte ranges.
+async function sendAudio(request, env, row) {
+  if (row.kind !== 'voice') throw new Refusal(404, 'This piece is written, not spoken.');
+  const audio = await env.AUDIO.get(row.id, 'arrayBuffer');
+  if (!audio) throw new Refusal(404, 'That recording isn’t here any more.');
+  const size = audio.byteLength;
+  const headers = { 'Content-Type': row.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=300' };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('Range') || '');
+  if (!range || (!range[1] && !range[2])) return new Response(audio, { headers });
+  const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  return new Response(audio.slice(start, end + 1), {
+    status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}` },
+  });
+}
+
+async function requireCurator(request, env) {
+  if (await overLimit(env.DESK_LIMIT, request.headers.get('CF-Connecting-IP') || 'unknown')) {
+    throw new Refusal(429, 'Too many tries. Please wait a minute.');
+  }
+  const given = (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
+  if (!(await sameSecret(given, env.CURATOR_KEY))) throw new Refusal(401, 'That key doesn’t open the desk.');
+}
+
+async function desk(request, env, path) {
+  await requireCurator(request, env);
+  const { method } = request;
+  if (path === '/api/desk/pieces' && method === 'GET') {
+    const { results } = await env.DB.prepare(`SELECT * FROM pieces ORDER BY status = 'published', created_at DESC LIMIT 1000`).all();
+    return json({ pieces: results.map(deskView) });
+  }
+  const [, id, action] = /^\/api\/desk\/pieces\/([a-f0-9]{16})(?:\/(audio|transcribe))?$/.exec(path) || [];
+  if (!id) throw new Refusal(404, 'Nothing here.');
+  const row = await findPiece(env, id);
+  if (action === 'audio' && method === 'GET') return sendAudio(request, env, row);
+  if (action === 'transcribe' && method === 'POST') {
+    if (!env.AI) throw new Refusal(501, 'Automatic transcription isn’t switched on.');
+    const transcript = await transcribe(env, id);
+    return json({ transcript: transcript || '' });
+  }
+  if (!action && method === 'DELETE') { await erase(env, id); return json({ removed: true }); }
+  if (!action && method === 'PATCH') {
+    const change = await request.json().catch(() => ({}));
+    const pick = (field) => (field in change ? clean(change[field], LIMITS[field]) : row[field]);
+    const status = ['waiting', 'published'].includes(change.status) ? change.status : row.status;
+    const title = pick('title');
+    if (status === 'published' && !title) throw new Refusal(400, 'Give it a title before it goes on the shelf.');
+    const publishedAt = status === 'published' ? row.published_at || new Date().toISOString() : null;
+    await env.DB.prepare('UPDATE pieces SET status=?, title=?, transcript=?, name=?, trade=?, place=?, published_at=? WHERE id=?')
+      .bind(status, title, pick('transcript'), pick('name'), pick('trade'), pick('place'), publishedAt, id).run();
+    return json({ piece: deskView(await findPiece(env, id)) });
+  }
+  throw new Refusal(405, 'That isn’t something the desk can do.');
+}
+
+async function route(request, env, ctx) {
+  const path = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
+  const { method } = request;
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: {
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Remove-Key',
+      'Access-Control-Max-Age': '86400',
+    } });
+  }
+  if (path === '/') return json({ museum: 'Knack', ok: true });
+
+  await prepare(env);
+  if (path.startsWith('/api/desk/')) return desk(request, env, path);
+  if (path === '/api/pieces' && method === 'POST') return addPiece(request, env, ctx);
+  if (path === '/api/pieces' && method === 'GET') {
+    const { results } = await env.DB.prepare(`SELECT * FROM pieces WHERE status = 'published' ORDER BY published_at DESC LIMIT 1000`).all();
+    return json({ pieces: results.map(publicView) });
+  }
+
+  const [, id, audio] = /^\/api\/pieces\/([a-f0-9]{16})(\/audio)?$/.exec(path) || [];
+  if (!id) throw new Refusal(404, 'Nothing here.');
+  const row = await findPiece(env, id);
+  if (audio && method === 'GET') {
+    if (row.status !== 'published') throw new Refusal(404, 'That piece isn’t in the museum.');
+    return sendAudio(request, env, row);
+  }
+  if (!audio && method === 'DELETE') {
+    const given = request.headers.get('X-Remove-Key') || '';
+    if (!given || (await sha256(given)) !== row.remove_hash) throw new Refusal(403, 'This link can’t remove that piece.');
+    await erase(env, id);
+    return json({ removed: true });
+  }
+  throw new Refusal(405, 'Nothing here.');
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    let response;
+    try {
+      response = await route(request, env, ctx);
+    } catch (error) {
+      if (!(error instanceof Refusal)) console.error(error.stack || error);
+      response = json(
+        { error: error instanceof Refusal ? error.message : 'Something broke on our side. Please try again.' },
+        error instanceof Refusal ? error.status : 500,
+      );
+    }
+    return withCors(request, env, response);
+  },
+};

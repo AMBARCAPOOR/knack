@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "knack",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  // The web addresses allowed to add recordings. No trailing slash, no path.
+  "vars": { "SITE_ORIGINS": "https://ambarcapoor.github.io" },
+  "d1_databases": [{ "binding": "DB", "database_name": "knack" }],
+  "kv_namespaces": [{ "binding": "AUDIO" }],
+  "ai": { "binding": "AI" },
+  "ratelimits": [
+    { "name": "ADD_LIMIT", "namespace_id": "4101", "simple": { "limit": 6, "period": 60 } },
+    { "name": "DESK_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+  ]
+}
