@@ -19,6 +19,7 @@ const browser = await chromium.launch({ channel: 'chrome', args: [
   ...(existsSync(voice) ? [`--use-file-for-fake-audio-capture=${voice}`] : []),
 ] });
 
+const FIXED = { title: 'Slow dough is ready', words: 'If it comes back slowly, then you can bake.' };
 const problems = [];
 const PHONE = { viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const DESK = { viewport: { width: 1360, height: 820 } };
@@ -56,10 +57,37 @@ async function speak(options, tag, ms) {
   await page.waitForSelector('#done:not([hidden])');
   await page.waitForSelector('#placing a');
   assert.equal(await page.textContent('#placing'), 'It’s on the shelf as Dough springs back slowly.');
+  assert.match(await page.textContent('#heard'), /Stand-in transcript/);
   await shot(page, `${tag}-4-done`, true); await noSideScroll(page, 'done');
+  await fixIt(page, tag);
   const link = await page.textContent('#remove-link');
   await page.context().close();
   return link;
+}
+
+// The computer got it wrong: a refused change keeps the typing, and a good one reaches the shelf.
+async function fixIt(page, tag) {
+  await page.click('#fix');
+  assert.equal(await page.inputValue('#fixing [name=title]'), 'Dough springs back slowly');
+  assert.match(await page.inputValue('#fixing [name=words]'), /^Stand-in transcript/);
+  await page.fill('#fixing [name=words]', 'There is HARM in these words now');
+  await page.click('#save-fix');
+  await page.waitForSelector('#fix-problem:not([hidden])');
+  assert.match(await page.textContent('#fix-problem'), /violence/);
+  assert.equal(await page.inputValue('#fixing [name=words]'), 'There is HARM in these words now');
+  await shot(page, `${tag}-5-fixing`, true); await noSideScroll(page, 'fixing');
+  await page.click('#unfix');
+  assert.match(await page.textContent('#heard'), /Stand-in transcript/);
+  await page.click('#fix');
+  assert.match(await page.inputValue('#fixing [name=words]'), /^Stand-in transcript/, 'starts again from what is on the shelf');
+  await page.fill('#fixing [name=title]', FIXED.title);
+  await page.fill('#fixing [name=words]', FIXED.words);
+  await page.click('#save-fix');
+  await page.waitForSelector('#fixing', { state: 'hidden' });
+  assert.equal(await page.textContent('#placing'), `Fixed. It’s on the shelf as ${FIXED.title}.`);
+  assert.equal(await page.textContent('#heard blockquote'), FIXED.words);
+  assert.doesNotMatch(await page.textContent('#heard'), /computer/, 'these are their words now');
+  await shot(page, `${tag}-6-fixed`, true);
 }
 
 async function write() {
@@ -71,7 +99,8 @@ async function write() {
   await page.waitForSelector('#review:not([hidden])');
   assert.ok(await page.isHidden('#playback'));
   await page.click('#send');
-  await page.waitForSelector('#done:not([hidden])');
+  await page.waitForSelector('#fix');
+  assert.ok(await page.isHidden('#heard-words'), 'no need to read their own typing back to them');
   await page.context().close();
 }
 
@@ -82,6 +111,7 @@ async function heldBack() {
   await page.click('#written');
   await page.click('#send');
   await page.waitForFunction(() => /A person needs to look/.test(document.querySelector('#placing').textContent));
+  assert.ok(await page.isHidden('#fix'));
   await page.context().close();
 }
 
@@ -162,6 +192,8 @@ try {
     await shot(page, `${tag}-shelf`); await noSideScroll(page, 'shelf');
     await page.locator('.shelf li', { hasText: 'Baker' }).first().locator('button').click();
     await page.waitForSelector('dialog[open]');
+    assert.equal(await page.textContent('#piece-title'), FIXED.title);
+    assert.equal(await page.textContent('dialog .said'), FIXED.words);
     await page.click('dialog button:text("Play")');
     await page.waitForFunction(() => /0:0[2-9] of/.test(document.querySelector('dialog .row span').textContent), null, { timeout: 8000 });
     await page.click('dialog .report');
@@ -178,7 +210,7 @@ try {
   assert.equal(await page.locator('.shelf li').count(), 3);
 
   assert.deepEqual(problems, []);
-  console.log('PASS: recorded, titled, published by itself, heard, reported, held back when doubtful, removed. QR codes scan.');
+  console.log('PASS: recorded, titled, published by itself, fixed, heard, reported, held back when doubtful, removed. QR codes scan.');
 } catch (error) {
   console.error('FAIL', error.message, problems);
   process.exitCode = 1;

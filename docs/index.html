@@ -85,6 +85,19 @@
   <section class="step" id="done" hidden>
     <h2 id="done-title" tabindex="-1">Thank you. We’ve got it.</h2>
     <p id="placing" role="status">Putting it on the shelf…</p>
+    <div id="heard" hidden>
+      <div id="heard-words"><p></p><blockquote dir="auto" tabindex="0"></blockquote></div>
+      <button class="link" id="fix" type="button">Fix this</button>
+    </div>
+    <form id="fixing" hidden>
+      <label>Title<input type="text" name="title" maxlength="80" dir="auto" autocomplete="off" required></label>
+      <label>Words<textarea name="words" rows="7" maxlength="8000" dir="auto" required></textarea></label>
+      <p class="problem" id="fix-problem" role="alert" hidden></p>
+      <div class="row">
+        <button class="button" id="save-fix" type="submit">Save</button>
+        <button class="link" id="unfix" type="button">Leave it as it is</button>
+      </div>
+    </form>
     <p>If you ever want it gone, this private link erases it. It’s the only way, so keep it somewhere.</p>
     <span class="linkbox" id="remove-link"></span>
     <div class="row">

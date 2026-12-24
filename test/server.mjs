@@ -42,6 +42,8 @@ export const startApi = ({ port = 0, origins = 'http://localhost:8080', addLimit
               const words = input.messages.at(-1).content;
               if (words.includes('OUTAGE') && !globalThis.recovered) throw new Error('AI is down');
               if (model.includes('guard')) return { response: words.includes('HARM') ? 'unsafe\\nS1' : words.includes('ADVICE') ? 'unsafe\\nS6' : 'safe' };
+              const { label } = JSON.parse(words);
+              if (label) return { response: { why: '', kind: label.includes('ADVERT') ? 'advert' : 'title' } };
               if (words.includes('GARBLED')) return { response: 'I would rather not.' };
               if (!words.includes('question') || !words.includes('?')) throw new Error('no question text');
               return { response: { language: 'English', title: '"dough springs back slowly."', answers: !words.includes('NONSENSE'), private: words.includes('PHONE'), abusive: false } };

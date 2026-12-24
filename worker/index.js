@@ -2,7 +2,7 @@
 // Each piece is transcribed, titled and checked by computer, then goes straight on the
 // shelf. Anything doubtful waits at the desk for a person.
 import { Buffer } from 'node:buffer';
-import { check } from './check.mjs';
+import { check, tidyTitle } from './check.mjs';
 import { questionText } from '../docs/js/questions.js';
 
 const MAX_AUDIO = 6 * 1024 * 1024;
@@ -10,6 +10,7 @@ const MAX_WAITING = 500; // these two stop a flood from filling the free storage
 const MAX_PER_DAY = 300;
 const MAX_ATTEMPTS = 50; // retried every half hour, so a day's outage or used-up free AI quota sorts itself out
 const REPORTS_TO_HIDE = 3;
+const MAX_FIXES = 10; // tries per piece, since each one uses the AI
 const LIMITS = { question: 40, name: 60, trade: 80, place: 80, title: 120, words: 4000, transcript: 20000 };
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS pieces (
@@ -37,6 +38,7 @@ const LATER_COLUMNS = {
   note: "TEXT NOT NULL DEFAULT ''", // why it's waiting
   reports: 'INTEGER NOT NULL DEFAULT 0',
   vouched: 'INTEGER NOT NULL DEFAULT 0', // a person put it on the shelf, so reports no longer hide it
+  fixes: 'INTEGER NOT NULL DEFAULT 0',
 };
 
 let ready;
@@ -143,8 +145,7 @@ async function placePiece(env, id) {
   if (!row) return; // the sender already erased it
   try {
     if (row.kind === 'voice' && !row.transcript) row.transcript = (await transcribe(env, id)) || '';
-    const who = [row.name, row.trade, row.place].filter(Boolean).join(', ');
-    const { title, ok, note } = await check(env.AI, { question: questionText(row.question), words: row.transcript, who });
+    const { title, ok, note } = await check(env.AI, { question: questionText(row.question), words: row.transcript, who: whoSpoke(row) });
     const publish = ok && row.auto === 1 && env.AUTO_PUBLISH !== 'no';
     const now = new Date().toISOString();
     // Only touches pieces still waiting, so it never undoes what a person decided meanwhile.
@@ -216,6 +217,36 @@ async function addPiece(request, env, ctx) {
 
   ctx.waitUntil(placePiece(env, id));
   return json({ id, removeKey }, 201);
+}
+
+const whoSpoke = (row) => [row.name, row.trade, row.place].filter(Boolean).join(', ');
+
+// The sender corrects their title and words. The new version is checked before anyone sees it,
+// and the old one stays on the shelf if it doesn't pass. Only for pieces already on the shelf:
+// otherwise new words could smuggle a held recording past the check.
+async function fixPiece(request, env, row) {
+  if (Number(request.headers.get('Content-Length') || 0) > 100_000) throw new Refusal(413, 'That’s too long for one piece.');
+  const change = await request.json().catch(() => ({}));
+  const title = tidyTitle(clean(change?.title, LIMITS.title));
+  const words = clean(change?.words, LIMITS.transcript);
+  if (!title) throw new Refusal(400, 'It needs a title, without links or long numbers.');
+  const notNow = new Refusal(409, 'This piece isn’t on the shelf at the moment, so it can’t be changed here.');
+  if (row.status !== 'published' || env.AUTO_PUBLISH === 'no' || !env.AI) throw notNow;
+
+  const counted = await env.DB.prepare('UPDATE pieces SET fixes = fixes + 1 WHERE id = ? AND fixes < ?').bind(row.id, MAX_FIXES).run();
+  if (!counted.meta.changes) throw new Refusal(429, 'This piece has been changed as many times as it can be.');
+  let verdict;
+  try {
+    verdict = await check(env.AI, { question: questionText(row.question), words, who: whoSpoke(row), title });
+  } catch (error) {
+    console.error('fix check failed', row.id, error.message);
+    throw new Refusal(503, 'We couldn’t check that just now, so nothing has changed. Please try again in a minute.');
+  }
+  if (!verdict.ok) throw new Refusal(422, `Nothing has changed on the shelf. The computer’s reason: “${verdict.note}” Reword it and try again.`);
+  // Anyone who vouched for this piece hadn't seen these words, so reports count again.
+  const saved = await env.DB.prepare(`UPDATE pieces SET title = ?, transcript = ?, vouched = 0 WHERE id = ? AND status = 'published'`).bind(title, words, row.id).run();
+  if (!saved.meta.changes) throw notNow; // taken down while we were checking
+  return json({ title, words });
 }
 
 const findPiece = async (env, id) => {
@@ -318,7 +349,11 @@ async function route(request, env, ctx) {
   if (!action && method === 'GET') { // lets the sender see where theirs has got to
     if (!(await isSender())) throw new Refusal(403, 'This link doesn’t match that piece.');
     const state = row.status === 'published' ? 'published' : row.checked_at || row.attempts >= MAX_ATTEMPTS ? 'held' : 'checking';
-    return json({ state, title: row.title });
+    return json({ state, title: row.title, words: row.transcript });
+  }
+  if (!action && method === 'PATCH') {
+    if (!(await isSender())) throw new Refusal(403, 'This link can’t change that piece.');
+    return fixPiece(request, env, row);
   }
   if (action === 'report' && method === 'POST') {
     if (!allowedOrigins(env).includes(request.headers.get('Origin'))) throw new Refusal(403, 'Reports can only come from the museum’s own page.');

@@ -83,6 +83,9 @@ input:focus-visible, textarea:focus-visible { outline-offset: 1px; }
 .fields label { font-size: 1rem; }
 .linkbox { display: block; padding: 0.8rem 1rem; border-radius: 0.55rem; background: var(--blue-deep); overflow-wrap: anywhere; font-size: 1rem; max-width: 40rem; user-select: all; }
 
+.answer blockquote { margin: 0.4rem 0 0; padding: 0.8rem 1rem; border-radius: 0.55rem; background: var(--blue-deep); max-width: 40rem; max-height: 14rem; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; }
+#fixing { max-width: 40rem; }
+
 @media (min-width: 60rem) {
   .answer { grid-template-rows: 1fr auto; row-gap: 0; }
   .answer .ask { grid-column: 1; }

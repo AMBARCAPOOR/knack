@@ -23,10 +23,12 @@ Links can carry a question and a name: `/#ready/Maya` opens with "Maya wants to 
 
 **Publishing.** Pieces publish themselves. A computer writes out the words, gives the piece a title in the speaker's language, checks it, and puts it on the shelf, usually within a minute. It holds a piece back if it seems to contain threats, hate, sexual content, private details, adverts or nothing at all.
 
-The check is good but not perfect: it reads words, not sounds, and its titles are guesses. So there are two backstops:
+**Fixing.** Computers mishear, and sometimes make up an ending when someone stops mid-sentence. So the thank-you page shows people what was written down, with a "Fix this" button for the title and words. A fix goes through the same check. If it doesn't pass, the old version stays up and the page says why. The button is only on that page, so later changes are made at the desk.
+
+The check is good but not perfect, and it reads words, not sounds. So there are two backstops:
 
 - **Anyone can report a piece.** After several reports it comes down until you've looked at it.
-- **The desk.** Open `/desk.html` with your key to see what was held and why, fix a title, or take anything down. Once you put a piece up yourself, reports no longer hide it.
+- **The desk.** Open `/desk.html` with your key to see what was held and why, fix a title, or take anything down. Once you put a piece up yourself, reports no longer hide it, unless its sender changes it afterwards.
 
 If you'd rather approve everything yourself, set `AUTO_PUBLISH` to `"no"` in `wrangler.jsonc` and run `npx wrangler deploy`. Then change the sentence beginning "Anyone will be able to" in `docs/js/answer.js`, so people are told the truth about what happens next.
 
@@ -87,7 +89,7 @@ Run the whole museum on your own computer, with a stand-in for transcription:
 ```sh
 npm run dev            # http://localhost:8080, and the desk key is printed
 npm test               # the storage rules
-npm run test:browser   # records, reviews, plays and removes a piece in real Chrome
+npm run test:browser   # records, fixes, plays and removes a piece in real Chrome
 ```
 
 ## Credits

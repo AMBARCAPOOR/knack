@@ -132,7 +132,7 @@ test('a good piece titles itself and goes straight on the shelf', async () => {
   assert.match(piece.transcript, /^Stand-in transcript/);
   assert.ok(!('note' in piece) && !('reports' in piece));
   const see = (key) => fetch(`${base}/api/pieces/${id}`, { headers: { 'X-Remove-Key': key } });
-  assert.deepEqual(await (await see(removeKey)).json(), { state: 'published', title: 'Dough springs back slowly' });
+  assert.deepEqual(await (await see(removeKey)).json(), { state: 'published', title: 'Dough springs back slowly', words: piece.transcript });
   assert.equal((await see('wrong')).status, 403);
   assert.equal((await fetch(`${base}/api/pieces/${id}/audio`)).status, 200);
 });
@@ -181,6 +181,84 @@ test('three reports take a piece down, unless a person has vouched for it', asyn
   await publish(id);
   await report(); await report(); await report(); await report();
   assert.ok(await up());
+});
+
+// What the sender can do from the thank-you page.
+const fix = (id, key, change, at = base) =>
+  fetch(`${at}/api/pieces/${id}`, { method: 'PATCH', headers: { 'X-Remove-Key': key }, body: JSON.stringify(change) });
+const settled = async (words = 'You press it and it comes back slowly') => { const sent = await say(words); await settle(sent.id); return sent; };
+const onShelf = async (id) => (await shelf()).find((p) => p.id === id);
+const GOOD = { title: 'Slow dough is ready', words: 'If it comes back slowly, then you can bake.' };
+
+test('the sender can fix the title and words of their piece', async () => {
+  const { id, removeKey } = await settled();
+  const res = await fix(id, removeKey, { title: '  "slow dough is ready." ', words: GOOD.words });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), GOOD);
+  const { title, transcript } = await onShelf(id);
+  assert.deepEqual({ title, words: transcript }, GOOD);
+});
+
+test('nobody else can fix it', async () => {
+  const { id } = await settled();
+  for (const key of ['', 'wrong', 'a'.repeat(32)]) assert.equal((await fix(id, key, GOOD)).status, 403);
+  assert.equal((await onShelf(id)).title, 'Dough springs back slowly');
+});
+
+test('a doubtful fix is refused with the reason, and the shelf keeps the old version', async () => {
+  const { id, removeKey } = await settled();
+  const before = await onShelf(id);
+  for (const [change, status, reason] of [
+    [{ ...GOOD, words: 'There is HARM in these words now' }, 422, /violence/],
+    [{ ...GOOD, title: 'HARM in the title' }, 422, /violence/],
+    [{ ...GOOD, title: 'ADVERT for watches' }, 422, /title looks like an advert/i],
+    [{ ...GOOD, words: 'Here is my PHONE number for you' }, 422, /private details/],
+    [{ ...GOOD, words: 'slow dough '.repeat(800) }, 422, /too long/i],
+    [{ ...GOOD, words: 'short' }, 422, /no clear words/i],
+    [{ ...GOOD, title: 'See www.example.com' }, 400, /title/],
+    [{ ...GOOD, title: ' ' }, 400, /title/],
+    [{ ...GOOD, words: 'OUTAGE while this is checked' }, 503, /nothing has changed/i],
+  ]) {
+    const res = await fix(id, removeKey, change);
+    assert.equal(res.status, status, JSON.stringify(change).slice(0, 80));
+    assert.match((await res.json()).error, reason);
+    assert.deepEqual(await onShelf(id), before);
+  }
+});
+
+test('a fix can’t put a held or reported piece on the shelf', async () => {
+  const held = await settled('HARM in this one here');
+  assert.equal((await fix(held.id, held.removeKey, GOOD)).status, 409);
+  assert.equal(await onShelf(held.id), undefined);
+  const { id, removeKey } = await settled();
+  for (let i = 0; i < 3; i++) await fetch(`${base}/api/pieces/${id}/report`, { method: 'POST', headers: { Origin: ORIGIN } });
+  assert.equal((await fix(id, removeKey, GOOD)).status, 409);
+  assert.equal(await onShelf(id), undefined);
+});
+
+test('a person’s approval doesn’t carry over to words they never saw', async () => {
+  const { id, removeKey } = await settled();
+  await publish(id);
+  assert.equal((await fix(id, removeKey, GOOD)).status, 200);
+  for (let i = 0; i < 3; i++) await fetch(`${base}/api/pieces/${id}/report`, { method: 'POST', headers: { Origin: ORIGIN } });
+  assert.equal(await onShelf(id), undefined);
+});
+
+test('one piece can’t be fixed endlessly', async () => {
+  const { id, removeKey } = await settled();
+  const codes = await Promise.all(Array.from({ length: 14 }, async () => (await fix(id, removeKey, GOOD)).status));
+  assert.deepEqual([codes.filter((c) => c === 200).length, codes.filter((c) => c === 429).length], [10, 4]);
+});
+
+test('where every piece needs a person, fixes do too', async () => {
+  const strict = startApi({ autoPublish: 'no' });
+  try {
+    const at = (await strict.ready).origin;
+    const { id, removeKey } = await (await add({ consent: 'auto' }, { Origin: ORIGIN }, at)).json();
+    await (await strict.getD1Database('DB', 'knack')).prepare(`UPDATE pieces SET status = 'published', title = 'By hand', published_at = 'x'`).run();
+    assert.equal((await fix(id, removeKey, GOOD, at)).status, 409);
+    assert.equal((await (await fetch(`${at}/api/pieces`)).json()).pieces[0].title, 'By hand');
+  } finally { await strict.dispose(); }
 });
 
 test('one person can’t report a piece down alone, and publishing can be switched off', async () => {

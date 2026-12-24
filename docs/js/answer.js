@@ -11,6 +11,7 @@ $('#lathe').append(lathe.node);
 let ask = readAsk();
 let piece = null;      // what's been made but not yet added
 let session = null;    // the recording in progress
+let shelved = null;    // the piece just added, which its sender can still fix
 const player = new Audio();
 
 function show(step) {
@@ -148,12 +149,13 @@ async function addIt(event) {
   $('#send').textContent = 'Adding it…';
   try {
     const { id, removeKey } = await call('/api/pieces', { method: 'POST', body: form });
+    const sent = { id, removeKey, kind: piece.kind };
     const link = new URL(`remove.html#${id}.${removeKey}`, location.href).href;
     $('#remove-link').textContent = link;
     if (piece.url) URL.revokeObjectURL(piece.url);
     piece = null;
     show('done');
-    followUp(id, removeKey);
+    followUp(sent);
   } catch (error) {
     problem('#add-problem', `${error.message} Your answer is still here.`);
     if (piece.kind === 'voice') {
@@ -168,21 +170,71 @@ async function addIt(event) {
 }
 
 // Tells the sender when their piece has reached the shelf, and what it was called.
-async function followUp(id, removeKey) {
+async function followUp(sent) {
+  shelved = sent;
+  $('#heard').hidden = $('#fixing').hidden = true;
   const box = $('#placing');
   box.textContent = 'Putting it on the shelf…';
   for (let tries = 0; tries < 20; tries++) {
     await new Promise((resolve) => setTimeout(resolve, 2500));
-    const { state, title } = await call(`/api/pieces/${id}`, { headers: { 'X-Remove-Key': removeKey } }).catch(() => ({}));
-    if (state === 'published') {
-      return box.replaceChildren('It’s on the shelf as ', el('a', { href: `museum.html#${id}`, dir: 'auto' }, title), '.');
-    }
+    const { state, title, words } = await call(`/api/pieces/${sent.id}`, { headers: { 'X-Remove-Key': sent.removeKey } }).catch(() => ({}));
+    if (shelved !== sent) return; // they've already added another
+    if (state === 'published') return showShelved({ title, words }, 'It’s on the shelf as ');
     if (state === 'held') {
       box.textContent = 'A person needs to look at this one before it goes on the shelf, so it may take a while.';
       return;
     }
   }
   box.textContent = 'This is taking longer than usual. It’ll go on the shelf once it’s been checked.';
+}
+
+// Nobody else knows what they meant to say, so this is where the computer's mistakes get caught.
+function showShelved({ title, words }, lead, wordsLead = 'The computer wrote down:') {
+  Object.assign(shelved, { title, words });
+  $('#placing').replaceChildren(lead, el('a', { href: `museum.html#${shelved.id}`, dir: 'auto' }, title), '.');
+  $('#heard-words').hidden = shelved.kind !== 'voice';
+  $('#heard-words p').textContent = wordsLead;
+  $('#heard blockquote').textContent = words;
+  $('#fixing').hidden = true;
+  $('#heard').hidden = false;
+}
+
+function startFixing() {
+  const { title, words } = $('#fixing').elements;
+  title.value = shelved.title;
+  words.value = shelved.words;
+  problem('#fix-problem');
+  $('#heard').hidden = true;
+  $('#fixing').hidden = false;
+  title.focus();
+}
+
+function stopFixing() {
+  $('#fixing').hidden = true;
+  $('#heard').hidden = false;
+  $('#fix').focus();
+}
+
+async function saveFix(event) {
+  event.preventDefault();
+  problem('#fix-problem');
+  const sent = shelved;
+  const { title, words } = Object.fromEntries(new FormData($('#fixing')));
+  $('#save-fix').disabled = $('#unfix').disabled = true;
+  $('#save-fix').textContent = 'Checking it…';
+  try {
+    const fixed = await call(`/api/pieces/${sent.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Remove-Key': sent.removeKey }, body: JSON.stringify({ title, words }),
+    });
+    if (shelved !== sent) return;
+    showShelved(fixed, 'Fixed. It’s on the shelf as ', 'The words now say:');
+    $('#fix').focus();
+  } catch (error) {
+    problem('#fix-problem', error.message);
+  } finally {
+    $('#save-fix').disabled = $('#unfix').disabled = false;
+    $('#save-fix').textContent = 'Save';
+  }
 }
 
 $('#record').onclick = startTalking;
@@ -214,6 +266,9 @@ player.ontimeupdate = () => {
 };
 $('#toss').onclick = () => startOver('Gone. Nothing was kept.');
 $('#add').onsubmit = addIt;
+$('#fix').onclick = startFixing;
+$('#unfix').onclick = stopFixing;
+$('#fixing').onsubmit = saveFix;
 $('#copy-link').onclick = (event) => copy($('#remove-link').textContent, event.target);
 $('#save-link').onclick = (event) =>
   share({ title: 'Remove my Knack recording', text: 'Private link to erase my Knack recording:', url: $('#remove-link').textContent }, event.target);
